@@ -1,0 +1,147 @@
+name: Build and release plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: master
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Validate release tag
+        id: version
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag must use the format v1.0.0.0 (received: ${GITHUB_REF_NAME})" >&2
+            exit 1
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore dependencies
+        run: dotnet restore Jellyfin.Plugin.WatchedReplacement.csproj
+
+      - name: Build plugin
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          dotnet build Jellyfin.Plugin.WatchedReplacement.csproj \
+            --configuration Release \
+            --no-restore \
+            "-p:Version=$PLUGIN_VERSION"
+
+      - name: Package plugin
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        shell: bash
+        run: |
+          mkdir -p package release
+
+          cp bin/Release/net10.0/Jellyfin.Plugin.WatchedReplacement.dll package/
+
+          jq -n \
+            --arg guid "a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31" \
+            --arg name "Watched Video Replacement" \
+            --arg description "Replace old watched movie and episode files with a placeholder." \
+            --arg overview "Replace watched videos after a configurable number of days." \
+            --arg owner "$GITHUB_REPOSITORY_OWNER" \
+            --arg version "$PLUGIN_VERSION" \
+            '{
+              guid: $guid,
+              name: $name,
+              description: $description,
+              overview: $overview,
+              owner: $owner,
+              category: "General",
+              version: $version,
+              targetAbi: "12.0.0.0",
+              framework: "net10.0"
+            }' > package/manifest.json
+
+          package_name="Jellyfin.Plugin.WatchedReplacement_${PLUGIN_VERSION}.zip"
+          (cd package && zip -q "../release/${package_name}" Jellyfin.Plugin.WatchedReplacement.dll manifest.json)
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release/*.zip
+
+      - name: Check out catalog
+        uses: actions/checkout@v4
+        with:
+          ref: master
+          path: catalog-repo
+
+      - name: Update plugin catalog
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.value }}
+        shell: bash
+        run: |
+          package_name="Jellyfin.Plugin.WatchedReplacement_${PLUGIN_VERSION}.zip"
+          checksum="$(md5sum "release/${package_name}" | cut -d ' ' -f 1)"
+          source_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${package_name}"
+
+          # Initialize the catalog if it does not exist
+          if [ ! -f catalog-repo/catalog.json ]; then
+            echo "[]" > catalog-repo/catalog.json
+          fi
+
+          jq \
+            --arg guid "a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31" \
+            --arg name "Watched Video Replacement" \
+            --arg description "Replace old watched movie and episode files with a placeholder." \
+            --arg overview "Replace watched videos after a configurable number of days." \
+            --arg owner "$GITHUB_REPOSITORY_OWNER" \
+            --arg version "$PLUGIN_VERSION" \
+            --arg sourceUrl "$source_url" \
+            --arg checksum "$checksum" \
+            --arg timestamp "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '(if type == "array" then . else [.] end) as $plugins
+            | ($plugins | map(select(.guid == $guid)) | first // {}) as $existing
+            | ($plugins | map(select(.guid != $guid)) + [{
+                guid: $guid,
+                name: $name,
+                description: $description,
+                overview: $overview,
+                owner: $owner,
+                category: "General",
+                versions: ([{
+                  version: $version,
+                  changelog: "Watched Video Replacement release " + $version,
+                  targetAbi: "12.0.0.0",
+                  sourceUrl: $sourceUrl,
+                  checksum: $checksum,
+                  timestamp: $timestamp
+                }] + (($existing.versions // []) | map(select(.version != $version))))
+              }])' catalog-repo/catalog.json > catalog-repo/catalog.json.tmp
+
+          mv catalog-repo/catalog.json.tmp catalog-repo/catalog.json
+
+          git -C catalog-repo config user.name "github-actions[bot]"
+          git -C catalog-repo config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git -C catalog-repo add catalog.json
+
+          if ! git -C catalog-repo diff --cached --quiet; then
+            git -C catalog-repo commit -m "Update plugin catalog for ${GITHUB_REF_NAME}"
+            git -C catalog-repo push origin HEAD:master
+          fi

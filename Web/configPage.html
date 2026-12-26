@@ -1,0 +1,230 @@
+<!doctype html>
+<html>
+
+<head>
+  <title>Watched Video Replacement</title>
+</head>
+
+<body>
+  <div id="WatchedReplacementConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <style>
+      .placeholderPathGroup {
+        display: flex;
+        align-items: flex-end;
+        gap: 0.5em;
+      }
+
+      .placeholderPathInput {
+        flex: 1;
+        min-width: 0;
+      }
+    </style>
+
+    <div data-role="content">
+      <div class="content-primary">
+        <h1>Watched Video Replacement</h1>
+        <form id="WatchedReplacementConfigForm">
+          <div class="selectContainer">
+            <label class="selectLabel" for="Username">Target user</label>
+            <select id="Username" is="emby-select" required>
+              <option value="">Select a user</option>
+            </select>
+          </div>
+          <div class="inputContainer">
+            <div class="placeholderPathGroup">
+              <div class="placeholderPathInput">
+                <label class="inputLabel" for="PlaceholderPath">Placeholder path</label>
+                <input id="PlaceholderPath" is="emby-input" type="text" readonly required />
+              </div>
+              <button id="ChoosePlaceholderFile" is="emby-button" type="button" class="raised" aria-controls="PlaceholderFile">
+                <span>Choose file</span>
+              </button>
+              <input id="PlaceholderFile" type="file" accept="video/*,.3gp,.avi,.divx,.flv,.m2ts,.m4v,.mkv,.mov,.mp4,.mpeg,.mpg,.mts,.ogv,.ts,.vob,.webm,.wmv" hidden />
+            </div>
+            <div class="fieldDescription">
+              The selected file is uploaded to the Jellyfin server (maximum 1 GiB).
+            </div>
+            <div id="UploadStatus" role="status" aria-live="polite"></div>
+          </div>
+          <div class="inputContainer">
+            <label class="inputLabel" for="DaysBeforeReplace">Days since last played</label>
+            <input id="DaysBeforeReplace" is="emby-input" type="number" min="1" value="30" required />
+          </div>
+          <div class="inputContainer">
+            <div class="inputLabel">Media types</div>
+            <label class="checkboxContainer">
+              <input id="IncludeMovies" is="emby-checkbox" type="checkbox" value="Movie" checked />
+              <span>Movies</span>
+            </label>
+            <label class="checkboxContainer">
+              <input id="IncludeEpisodes" is="emby-checkbox" type="checkbox" value="Episode" checked />
+              <span>Episodes</span>
+            </label>
+          </div>
+          <div class="inputLabel">Additional options</div>
+          <label class="checkboxContainer">
+            <input id="ExcludeFavorites" is="emby-checkbox" type="checkbox" checked />
+            <span>Exclude favorites</span>
+          </label>
+          <label class="checkboxContainer">
+            <input id="ProtectActivePlayback" is="emby-checkbox" type="checkbox" checked />
+            <span>Protect active playback</span>
+          </label>
+          <label class="checkboxContainer">
+            <input id="DryRun" is="emby-checkbox" type="checkbox" checked />
+            <span>Dry-run (do not modify files)</span>
+          </label>
+          <div class="fieldDescription">
+            Keep Dry-run enabled for the first test. Disable it only after reviewing the task log. The
+            placeholder path must be accessible to the Jellyfin server process.
+          </div>
+          <br />
+          <button is="emby-button" type="submit" class="raised button-submit">
+            <span>Save</span>
+          </button>
+          <span id="Status" style="margin-left: 1em"></span>
+        </form>
+      </div>
+    </div>
+    <script type="text/javascript">
+      (function () {
+        const page = document.querySelector('#WatchedReplacementConfigPage');
+        const usernameSelect = page.querySelector('#Username');
+        const placeholderPath = page.querySelector('#PlaceholderPath');
+        const placeholderFile = page.querySelector('#PlaceholderFile');
+        const choosePlaceholderFileButton = page.querySelector('#ChoosePlaceholderFile');
+        const uploadStatus = page.querySelector('#UploadStatus');
+        const saveButton = page.querySelector('#WatchedReplacementConfigForm button[type="submit"]');
+        const maxUploadSize = 1024 * 1024 * 1024;
+        let isUploadingPlaceholder = false;
+
+        choosePlaceholderFileButton.addEventListener('click', function () {
+          placeholderFile.click();
+        });
+
+        placeholderFile.addEventListener('change', async function () {
+          const file = placeholderFile.files[0];
+          if (!file) {
+            return;
+          }
+          if (file.size > maxUploadSize) {
+            uploadStatus.textContent = 'The selected file exceeds the 1 GiB upload limit.';
+            placeholderFile.value = '';
+            return;
+          }
+
+          uploadStatus.textContent = 'Uploading placeholder...';
+          const formData = new FormData();
+          formData.append('file', file);
+          isUploadingPlaceholder = true;
+          placeholderFile.disabled = true;
+          choosePlaceholderFileButton.disabled = true;
+          saveButton.disabled = true;
+
+          try {
+            const response = await fetch(ApiClient.getUrl('Plugins/WatchedReplacement/Placeholder'), {
+              method: 'POST',
+              headers: {
+                'Authorization': "MediaBrowser Client=\"Jellyfin Web\", Token=\"" + ApiClient.accessToken() + "\"",
+              },
+              body: formData,
+            });
+            const responseText = await response.text();
+            if (!response.ok) {
+              throw new Error(responseText || 'Upload failed with status ' + response.status);
+            }
+
+            placeholderPath.value = responseText;
+            uploadStatus.textContent = 'Upload complete. Save the configuration to use this file.';
+          } catch (error) {
+            uploadStatus.textContent = 'Could not upload placeholder: ' + (error.message || error);
+          } finally {
+            isUploadingPlaceholder = false;
+            placeholderFile.disabled = false;
+            placeholderFile.value = '';
+            choosePlaceholderFileButton.disabled = false;
+            saveButton.disabled = false;
+          }
+        });
+
+        (async function loadConfiguration() {
+          try {
+            const results = await Promise.all([
+              ApiClient.getPluginConfiguration('a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31'),
+              ApiClient.getUsers(),
+            ]);
+            const config = results[0];
+            const users = results[1];
+            usernameSelect.innerHTML = '<option value="">Select a user</option>';
+            users.forEach(function (user) {
+              const option = document.createElement('option');
+              option.value = user.Name;
+              option.textContent = user.Name;
+              usernameSelect.appendChild(option);
+            });
+            usernameSelect.value = config.Username || '';
+            if (config.Username && usernameSelect.value !== config.Username) {
+              page.querySelector('#Status').textContent =
+                'The saved user is not available. Please select an available user.';
+            }
+            placeholderPath.value = config.PlaceholderPath || '';
+            page.querySelector('#DaysBeforeReplace').value = config.DaysBeforeReplace || 30;
+            page.querySelector('#ExcludeFavorites').checked = config.ExcludeFavorites !== false;
+            page.querySelector('#ProtectActivePlayback').checked = config.ProtectActivePlayback !== false;
+            page.querySelector('#DryRun').checked = config.DryRun !== false;
+            const selected = config.IncludeTypes || ['Movie', 'Episode'];
+            page.querySelector('#IncludeMovies').checked = selected.includes('Movie');
+            page.querySelector('#IncludeEpisodes').checked = selected.includes('Episode');
+          } catch (error) {
+            page.querySelector('#Status').textContent =
+              'Could not load configuration: ' + (error.message || error);
+          }
+        })();
+
+        page
+          .querySelector('#WatchedReplacementConfigForm')
+          .addEventListener('submit', async function (event) {
+            event.preventDefault();
+            if (isUploadingPlaceholder) {
+              page.querySelector('#Status').textContent =
+                'Wait for the placeholder upload to finish before saving.';
+              return;
+            }
+
+            const includeTypes = [];
+            if (page.querySelector('#IncludeMovies').checked) {
+              includeTypes.push('Movie');
+            }
+            if (page.querySelector('#IncludeEpisodes').checked) {
+              includeTypes.push('Episode');
+            }
+            if (!includeTypes.length) {
+              page.querySelector('#Status').textContent = 'Select at least one media type.';
+              return;
+            }
+
+            Dashboard.showLoadingMsg();
+            try {
+              const config = await ApiClient.getPluginConfiguration('a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31');
+              config.Username = usernameSelect.value;
+              config.PlaceholderPath = placeholderPath.value.trim();
+              config.DaysBeforeReplace = Number(page.querySelector('#DaysBeforeReplace').value);
+              config.IncludeTypes = includeTypes;
+              config.ExcludeFavorites = page.querySelector('#ExcludeFavorites').checked;
+              config.ProtectActivePlayback = page.querySelector('#ProtectActivePlayback').checked;
+              config.DryRun = page.querySelector('#DryRun').checked;
+              await ApiClient.updatePluginConfiguration('a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31', config);
+              page.querySelector('#Status').textContent = 'Saved.';
+            } catch (error) {
+              page.querySelector('#Status').textContent =
+                'Could not save configuration: ' + (error.message || error);
+            } finally {
+              Dashboard.hideLoadingMsg();
+            }
+          });
+      })();
+    </script>
+  </div>
+</body>
+
+</html>
