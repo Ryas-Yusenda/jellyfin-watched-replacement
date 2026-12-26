@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "a6b4d9b7-8e2c-4d70-a5b2-9a0d0e7f6c31",
+    "name": "Watched Video Replacement",
+    "description": "Replace old watched movie and episode files with a placeholder.",
+    "overview": "Replace watched videos after a configurable number of days.",
+    "owner": "Ryas-Yusenda",
+    "category": "General",
+    "versions": [
+      {
+        "version": "1.0.0.0",
+        "changelog": "Watched Video Replacement release 1.0.0.0",
+        "targetAbi": "12.0.0.0",
+        "sourceUrl": "https://github.com/Ryas-Yusenda/jellyfin-watched-replacement/releases/download/v1.0.0.0/Jellyfin.Plugin.WatchedReplacement_1.0.0.0.zip",
+        "checksum": "3b962ef5fa6fca8bb080c2ac4cd51b01",
+        "timestamp": "2026-12-26T18:54:43Z"
+      }
+    ]
+  }
+]
